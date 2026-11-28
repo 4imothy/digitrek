@@ -5,9 +5,11 @@ use bevy::{
     ecs::relationship::RelatedSpawnerCommands,
     input::{ButtonState, keyboard::KeyboardInput},
     input_focus::{FocusCause, InputFocus},
+    picking::{events::PointerPress, hover::Hovered, pointer::PointerButton},
     prelude::*,
     text::{EditableText, EditableTextFilter, LineHeight, TextCursorStyle, TextEdit},
-    ui::{RelativeCursorPosition, UiGlobalTransform},
+    ui::{Pressed, RelativeCursorPosition, UiGlobalTransform},
+    ui_widgets::{Button, TextInput},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -191,6 +193,7 @@ fn spawn_button(
 ) {
     let mut e = cmd.spawn((
         Button,
+        Hovered::default(),
         button(),
         BorderColor::all(palette.unselected_outline()),
         action,
@@ -290,10 +293,10 @@ pub fn on_selection(
 }
 
 pub fn mouse(
-    mut interaction_query: Query<(&Interaction, &Label), (Changed<Interaction>, With<Button>)>,
+    pressed: Query<&Label, (Added<Pressed>, With<Button>)>,
     mut hovers: Query<
-        (&Interaction, &mut BorderColor),
-        (Changed<Interaction>, With<Button>, Without<Selected>),
+        (&Hovered, &mut BorderColor),
+        (Changed<Hovered>, With<Button>, Without<Selected>),
     >,
     mut max_difficulty_toggle: Query<&mut BackgroundColor, With<MaxDifToggle>>,
     mut pause_msg: MessageWriter<PauseMsg>,
@@ -306,29 +309,27 @@ pub fn mouse(
     mut palette: ResMut<ColorPalette>,
     mut rebinding: ResMut<Rebinding>,
 ) {
-    for (interaction, menu_button_action) in interaction_query.iter_mut() {
-        if *interaction == Interaction::Pressed {
-            do_action(
-                *menu_button_action,
-                &mut pause_msg,
-                &screen,
-                &game_screen,
-                &mut next_screen,
-                &mut next_game_screen,
-                &mut max_difficulty_toggle,
-                &mut vtime,
-                &mut config,
-                &mut palette,
-                &mut rebinding,
-            );
-        }
+    for menu_button_action in &pressed {
+        do_action(
+            *menu_button_action,
+            &mut pause_msg,
+            &screen,
+            &game_screen,
+            &mut next_screen,
+            &mut next_game_screen,
+            &mut max_difficulty_toggle,
+            &mut vtime,
+            &mut config,
+            &mut palette,
+            &mut rebinding,
+        );
     }
-    for (interaction, mut border_color) in hovers.iter_mut() {
-        if *interaction == Interaction::Hovered {
-            *border_color = BorderColor::all(palette.selected_outline());
-        } else if *interaction == Interaction::None {
-            *border_color = BorderColor::all(palette.unselected_outline());
-        }
+    for (hovered, mut border_color) in hovers.iter_mut() {
+        *border_color = BorderColor::all(if hovered.get() {
+            palette.selected_outline()
+        } else {
+            palette.unselected_outline()
+        });
     }
 }
 
@@ -609,6 +610,7 @@ pub fn settings_setup(
                 .spawn((
                     Label::MaxDifficulty,
                     Button,
+                    Hovered::default(),
                     BorderColor::all(palette.unselected_outline()),
                     Node {
                         flex_direction: FlexDirection::Row,
@@ -732,6 +734,7 @@ pub fn keybinds_setup(
                             let mut e = row.spawn((
                                 *label,
                                 Button,
+                                Hovered::default(),
                                 button(),
                                 BorderColor::all(palette.unselected_outline()),
                                 Selectable,
@@ -821,6 +824,7 @@ fn add_volume(
         VolumeControl,
         BorderColor::all(palette.unselected_outline()),
         Button,
+        Hovered::default(),
         Label::Volume,
         RelativeCursorPosition::default(),
         Selectable,
@@ -1230,12 +1234,10 @@ pub fn sync_rebind_text(
 pub fn volume_start_drag(
     mut drag: ResMut<VolumeDrag>,
     buttons: Res<ButtonInput<MouseButton>>,
-    interactions: Query<&Interaction, (Changed<Interaction>, With<VolumeControl>)>,
+    pressed: Query<(), (Added<Pressed>, With<VolumeControl>)>,
 ) {
-    for interaction in interactions {
-        if let Interaction::Pressed = *interaction {
-            drag.0 = true;
-        }
+    if !pressed.is_empty() {
+        drag.0 = true;
     }
     if drag.0 {
         drag.0 = !buttons.just_released(MouseButton::Left);
@@ -1428,6 +1430,7 @@ fn color_row(
             editable.max_characters = Some(3);
             let mut cell = row.spawn((
                 ColorChannel { field, channel },
+                TextInput,
                 editable,
                 EditableTextFilter::new(|c| c.is_ascii_digit()),
                 TextCursorStyle {
@@ -1435,6 +1438,7 @@ fn color_row(
                     selection_color: palette.highlight,
                     unfocused_selection_color: Color::NONE,
                     selected_text_color: Some(palette.background),
+                    ..default()
                 },
                 font.clone(),
                 LineHeight::RelativeToFont(1.0),
@@ -1449,7 +1453,7 @@ fn color_row(
                 BorderColor::all(palette.unselected_outline()),
                 BackgroundColor(Color::NONE),
                 Selectable,
-                Interaction::default(),
+                Hovered::default(),
             ));
             if field.index() == 0 && channel == 0 {
                 cell.insert(Selected);
@@ -1534,13 +1538,13 @@ pub fn sync_cursor_style(
 pub fn color_input_borders(
     palette: Res<ColorPalette>,
     input_focus: Res<InputFocus>,
-    mut inputs: Query<(Entity, &Interaction, Has<Selected>, &mut BorderColor), With<ColorChannel>>,
+    mut inputs: Query<(Entity, &Hovered, Has<Selected>, &mut BorderColor), With<ColorChannel>>,
 ) {
     let focused = input_focus.get();
-    for (entity, interaction, selected, mut border) in &mut inputs {
+    for (entity, hovered, selected, mut border) in &mut inputs {
         let color = if Some(entity) == focused {
             palette.text_next
-        } else if selected || *interaction != Interaction::None {
+        } else if selected || hovered.get() {
             palette.selected_outline()
         } else {
             palette.unselected_outline()
@@ -1552,21 +1556,23 @@ pub fn color_input_borders(
 pub fn color_click(
     mut commands: Commands,
     mut input_focus: ResMut<InputFocus>,
-    mut clicked: Query<
-        (Entity, &Interaction, &mut EditableText),
-        (Changed<Interaction>, With<ColorChannel>),
-    >,
+    mut presses: MessageReader<PointerPress>,
+    mut channels: Query<&mut EditableText, With<ColorChannel>>,
     selected: Query<Entity, With<Selected>>,
 ) {
-    for (entity, interaction, mut editable) in &mut clicked {
-        if *interaction == Interaction::Pressed {
-            for sel in &selected {
-                commands.entity(sel).remove::<Selected>();
-            }
-            commands.entity(entity).insert(Selected);
-            editable.queue_edit(TextEdit::SelectAll);
-            input_focus.set(entity, FocusCause::Pressed);
+    for press in presses
+        .read()
+        .filter(|p| p.button == PointerButton::Primary)
+    {
+        let Ok(mut editable) = channels.get_mut(press.entity) else {
+            continue;
+        };
+        for sel in &selected {
+            commands.entity(sel).remove::<Selected>();
         }
+        commands.entity(press.entity).insert(Selected);
+        editable.queue_edit(TextEdit::SelectAll);
+        input_focus.set(press.entity, FocusCause::Pressed);
     }
 }
 
@@ -1576,6 +1582,7 @@ pub fn commit_on_focus_change(
     mut inputs: Query<(&ColorChannel, &mut EditableText)>,
     mut palette: ResMut<ColorPalette>,
     mut config: ResMut<Config>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
 ) {
     let current = input_focus.get();
     if *prev == current {
@@ -1584,7 +1591,9 @@ pub fn commit_on_focus_change(
     if let Some(old) = *prev
         && let Ok((&ColorChannel { field, channel }, mut editable)) = inputs.get_mut(old)
     {
-        if let Ok(val) = editable.value().to_string().parse::<u32>() {
+        if !config.consume_back(&mut keys)
+            && let Ok(val) = editable.value().to_string().parse::<u32>()
+        {
             let color = with_channel(palette.color_for_field(field), channel, val.min(255) as u8);
             palette.set_color_for_field(field, color);
             config.set_color_field(field, color);

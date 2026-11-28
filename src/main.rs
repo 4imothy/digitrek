@@ -22,7 +22,6 @@ use bevy::{
         ReflectSettingsGroup, SaveSettingsDeferred, SaveSettingsSync, SettingsGroup, SettingsPlugin,
     },
     shader::ShaderRef,
-    sprite::update_text2d_layout,
     sprite_render::{AlphaMode2d, Material2d, Material2dPlugin},
     text::{detect_text_needs_rerender, load_font_assets_into_font_collection},
 };
@@ -39,7 +38,7 @@ const ONE_FOE: bool = cfg!(feature = "one_foe");
 const MIN_DELAY: bool = cfg!(feature = "min_delay");
 const TIME_MULTIPLIER: f32 = if cfg!(feature = "speedup") { 5. } else { 1. };
 
-const PLAYER_RADIUS: f32 = 70.;
+const PLAYER_RADIUS: f32 = 80.;
 const PLAYER_HALF_ANGLE: f32 = PI / 6.;
 const PLAYER_ENGINE_WIDTH: f32 = PLAYER_RADIUS / 2.5;
 const PLAYER_ENGINE_LENGTH: f32 = PLAYER_ENGINE_WIDTH / 2.;
@@ -48,6 +47,7 @@ const PLAYER_ENGINE_OFFSET_X: f32 = PLAYER_RADIUS * 0.3;
 const PLAYER_ENGINE_OFFSET_Y: f32 = PLAYER_RADIUS * 0.5;
 const PLAYER_ENGINE_ANGLE: f32 = PI / 9.;
 const FOE_SIZE: f32 = PLAYER_RADIUS * 1.4;
+const SHAPE_AA_MARGIN: f32 = 8.;
 const OBSTACLE_RADIUS: f32 = PLAYER_RADIUS / 3.;
 const PROJECTILE_RADIUS: f32 = PLAYER_RADIUS / 10.;
 const INDICATOR_THICKNESS: f32 = PLAYER_RADIUS / 15.;
@@ -153,22 +153,12 @@ const TRIANGLE_LOCAL_POINTS: [Vec3; 3] = [
     Vec3::new(FOE_SIZE / 2., -FOE_SIZE / 2., 0.),
     Vec3::new(-FOE_SIZE / 2., -FOE_SIZE / 2., 0.),
 ];
-const TRIANGLE: Triangle2d = Triangle2d {
-    vertices: [
-        Vec2::new(TRIANGLE_LOCAL_POINTS[0].x, TRIANGLE_LOCAL_POINTS[0].y),
-        Vec2::new(TRIANGLE_LOCAL_POINTS[1].x, TRIANGLE_LOCAL_POINTS[1].y),
-        Vec2::new(TRIANGLE_LOCAL_POINTS[2].x, TRIANGLE_LOCAL_POINTS[2].y),
-    ],
-};
 const RHOMBUS_LOCAL_POINTS: [Vec3; 4] = [
     Vec3::new(0., -FOE_SIZE, 0.),
     Vec3::new(FOE_SIZE / 1.5, 0., 0.),
     Vec3::new(0., FOE_SIZE, 0.),
     Vec3::new(-FOE_SIZE / 1.5, 0., 0.),
 ];
-const RHOMBUS: Rhombus = Rhombus {
-    half_diagonals: Vec2::new(RHOMBUS_LOCAL_POINTS[1].x, RHOMBUS_LOCAL_POINTS[2].y),
-};
 static PENTAGON_LOCAL_POINTS: LazyLock<[Vec3; 5]> = LazyLock::new(|| {
     let verts = PENTAGON.vertices(0.);
     let mut points = [Vec3::ZERO; 5];
@@ -256,7 +246,7 @@ const SUMMONER_Z_INDEX: f32 = 3.;
 const HEXAGON_Z_INDEX: f32 = 4.;
 const PLAYER_Z_INDEX: f32 = 6.;
 const INDICATOR_Z_INDEX: f32 = 7.;
-const VIEWPORT_HEIGHT: f32 = 1500.;
+const VIEWPORT_HEIGHT: f32 = 2000.;
 
 const SCORE_TEXT_PADDING: f32 = 10.;
 
@@ -383,7 +373,19 @@ impl Config {
     }
 
     pub fn back_pressed(&self, keys: &ButtonInput<KeyCode>) -> bool {
-        keys.any_just_pressed([self.back, KeyCode::Escape])
+        keys.any_just_pressed(self.back_keys())
+    }
+
+    pub fn consume_back(&self, keys: &mut ButtonInput<KeyCode>) -> bool {
+        let pressed = self.back_pressed(keys);
+        for k in self.back_keys() {
+            keys.clear_just_pressed(k);
+        }
+        pressed
+    }
+
+    fn back_keys(&self) -> [KeyCode; 2] {
+        [self.back, KeyCode::Escape]
     }
 
     pub fn is_deselect(&self, code: KeyCode) -> bool {
@@ -406,6 +408,7 @@ fn main() {
             ..default()
         }),
         Material2dPlugin::<StarfieldMaterial>::default(),
+        Material2dPlugin::<ShapeMaterial>::default(),
         menu_plugin,
         game_plugin,
     ))
@@ -439,7 +442,8 @@ fn main() {
         Update,
         menu::handle_file_drop.run_if(in_state(Screen::Settings)),
     );
-    embedded_asset!(app, "starfield.wgsl");
+    embedded_asset!(app, "starfield.wesl");
+    embedded_asset!(app, "shape.wesl");
     font_store::init();
     app.run();
 }
@@ -599,7 +603,7 @@ fn menu_plugin(app: &mut App) {
                 menu::sync_swatches,
                 menu::sync_cursor_style,
                 menu::color_click,
-                menu::commit_on_focus_change,
+                menu::commit_on_focus_change.before(menu::grid_action),
                 menu::color_input_borders,
             )
                 .run_if(in_state(Screen::ColorSettings)),
@@ -734,6 +738,10 @@ fn game_plugin(app: &mut App) {
                 .run_if(in_state(Screen::Game)),
         )
         .add_systems(
+            FixedPostUpdate,
+            game::reset_collisions.run_if(in_state(Screen::Game)),
+        )
+        .add_systems(
             Update,
             (
                 game::player_movement,
@@ -771,19 +779,17 @@ fn game_plugin(app: &mut App) {
             (
                 msg::on_msg,
                 msg::on_audio,
-                game::reset_collisions.after(msg::on_msg),
-                game::despawner.after(msg::on_msg),
                 game::sync_foe_text
                     .after(msg::on_msg)
                     .before(detect_text_needs_rerender),
                 game::lock_foe_text
                     .after(msg::on_msg)
-                    .after(update_text2d_layout)
                     .before(TransformSystems::Propagate),
             )
                 .run_if(in_state(Screen::Game)),
         )
-        .add_systems(PostUpdate, msg::on_toggle_pause);
+        .add_systems(PostUpdate, msg::on_toggle_pause)
+        .add_systems(Last, game::despawner.run_if(in_state(Screen::Game)));
 }
 
 #[derive(Resource)]
@@ -992,8 +998,8 @@ struct AudioAssets {
 
 #[derive(Resource)]
 struct ShapeAssets {
-    meshes: [Handle<Mesh>; NUM_SHAPES],
-    materials: [Handle<ColorMaterial>; NUM_SHAPES],
+    mesh: Handle<Mesh>,
+    materials: [Handle<ShapeMaterial>; NUM_SHAPES],
 }
 
 #[derive(Component)]
@@ -1223,10 +1229,51 @@ pub struct StarfieldMaterial {
 
 impl Material2d for StarfieldMaterial {
     fn fragment_shader() -> ShaderRef {
-        concat!("embedded://", env!("CARGO_PKG_NAME"), "/starfield.wgsl").into()
+        concat!("embedded://", env!("CARGO_PKG_NAME"), "/starfield.wesl").into()
     }
     fn alpha_mode(&self) -> AlphaMode2d {
         AlphaMode2d::Opaque
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub struct ShapeMaterial {
+    #[uniform(0)]
+    color: LinearRgba,
+    #[uniform(1)]
+    shape: Vec4,
+    #[uniform(2)]
+    verts: [Vec4; 6],
+}
+
+impl ShapeMaterial {
+    fn polygon(color: Color, points: &[Vec3]) -> Self {
+        Self {
+            color: color.into(),
+            shape: Vec4::new(shape_mesh_size(FOE_SIZE), points.len() as f32, 0., 0.),
+            verts: std::array::from_fn(|i| points.get(i).map_or(Vec4::ZERO, |p| p.extend(0.))),
+        }
+    }
+
+    fn sector(color: Color, radius: f32, half_angle: f32) -> Self {
+        Self {
+            color: color.into(),
+            shape: Vec4::new(shape_mesh_size(radius), 0., radius, half_angle),
+            verts: [Vec4::ZERO; 6],
+        }
+    }
+}
+
+fn shape_mesh_size(radius: f32) -> f32 {
+    2. * (radius + SHAPE_AA_MARGIN)
+}
+
+impl Material2d for ShapeMaterial {
+    fn fragment_shader() -> ShaderRef {
+        concat!("embedded://", env!("CARGO_PKG_NAME"), "/shape.wesl").into()
+    }
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
     }
 }
 

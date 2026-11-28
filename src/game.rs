@@ -20,6 +20,7 @@ pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
+    mut shape_materials: ResMut<Assets<ShapeMaterial>>,
     mut vtime: ResMut<Time<Virtual>>,
     mut audio: ResMut<Assets<AudioSource>>,
     mut keyboard_input: ResMut<Messages<KeyboardInput>>,
@@ -47,8 +48,12 @@ pub fn setup(
         ))
         .with_children(|cmds| {
             cmds.spawn((
-                Mesh2d(meshes.add(CircularSector::new(PLAYER_RADIUS, PLAYER_HALF_ANGLE))),
-                MeshMaterial2d(materials.add(palette.player)),
+                Mesh2d(meshes.add(Rectangle::from_length(shape_mesh_size(PLAYER_RADIUS)))),
+                MeshMaterial2d(shape_materials.add(ShapeMaterial::sector(
+                    palette.player,
+                    PLAYER_RADIUS,
+                    PLAYER_HALF_ANGLE,
+                ))),
                 Transform::from_xyz(0., -PLAYER_RADIUS / 2., 0.),
             ));
             cmds.spawn((
@@ -218,14 +223,16 @@ pub fn setup(
             bytes: Arc::from(*include_bytes!("../assets/end.ogg")),
         }),
     });
+    let [tri, rho, pent, hex] = palette.shape_colors();
     commands.insert_resource(ShapeAssets {
-        meshes: [
-            meshes.add(TRIANGLE),
-            meshes.add(RHOMBUS),
-            meshes.add(PENTAGON),
-            meshes.add(HEXAGON),
-        ],
-        materials: palette.shape_colors().map(|c| materials.add(c)),
+        mesh: meshes.add(Rectangle::from_length(shape_mesh_size(FOE_SIZE))),
+        materials: [
+            ShapeMaterial::polygon(tri, &TRIANGLE_LOCAL_POINTS),
+            ShapeMaterial::polygon(rho, &RHOMBUS_LOCAL_POINTS),
+            ShapeMaterial::polygon(pent, &*PENTAGON_LOCAL_POINTS),
+            ShapeMaterial::polygon(hex, &*HEXAGON_LOCAL_POINTS),
+        ]
+        .map(|m| shape_materials.add(m)),
     });
     commands.insert_resource(ExplosionAssets {
         meshes: std::array::from_fn(|i| {
@@ -988,7 +995,11 @@ pub fn projectile(
                     f.since = (f.since - PROJECTILE_INC_TIME).max(0.);
                 }
                 msg.write(GameMsg::Despawn(projectile_entity));
-                if targeted_foe.keys_not_hit() <= 1 {
+                if targeted_foe.keys_not_hit() == 0 {
+                    continue;
+                }
+                targeted_foe.cleared += 1;
+                if targeted_foe.keys_not_hit() == 0 {
                     msg.write(GameMsg::Explosion(target_transform.translation.xy()));
                     if in_viewport(
                         target_transform.translation,
@@ -1005,8 +1016,6 @@ pub fn projectile(
                         stats.defeated += 1;
                     }
                     score_change = true;
-                } else {
-                    targeted_foe.cleared += 1;
                 }
             }
         } else {
@@ -1511,11 +1520,17 @@ pub fn track_selected_foe(
         ),
     >,
     mut msg: MessageWriter<GameMsg>,
+    stats: Single<&Stats>,
 ) {
+    if !stats.running {
+        return;
+    }
     let (indicator_entity, mut indicator_transform) = indicator.into_inner();
     let (arrow_pivot_entity, mut arrow_pivot_transform) = arrow_pivot.into_inner();
     let (player_transform, mut player) = player.into_inner();
-    if let Ok(selected_transform) = selected.single() {
+    if let Ok(selected_transform) = selected.single()
+        && player.selected.is_some()
+    {
         point_launcher(
             player_transform,
             &mut arrow_pivot_transform,
@@ -1833,9 +1848,10 @@ pub fn lock_foe_text(
         } else {
             Visibility::Hidden
         };
-        if layout.size.x > 0. {
+        let size = layout.size / layout.scale_factor;
+        if size.x > 0. {
             let pad = Vec2::new(FOE_FONT_SIZE * 0.5, -FOE_FONT_SIZE * 0.2);
-            let bg_size = Some(layout.size + pad);
+            let bg_size = Some(size + pad);
             for child in children.iter() {
                 if let Ok(mut sprite) = bg_query.get_mut(child)
                     && sprite.custom_size != bg_size
@@ -1844,7 +1860,7 @@ pub fn lock_foe_text(
                 }
             }
             if in_viewport {
-                let half = (layout.size + pad.max(Vec2::ZERO)) / 2.;
+                let half = (size + pad.max(Vec2::ZERO)) / 2.;
                 let clamped = foe_pos.xy().clamp(
                     cam.xy() - Vec2::new(half_vw, half_vh) + half,
                     cam.xy() + Vec2::new(half_vw, half_vh) - half,

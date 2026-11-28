@@ -63,12 +63,13 @@ fn orchestrate(
     time: Res<Time<Real>>,
     config: Res<Config>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
-    player: Single<&Transform, (With<Player>, Without<Foe>, Without<PlayerLauncher>)>,
+    player: Single<(&Transform, &mut Player), (Without<Foe>, Without<PlayerLauncher>)>,
     mut launcher: Single<&mut Transform, With<PlayerLauncher>>,
 ) {
     flow.elapsed += time.delta_secs();
     spawner.foe_delay = 9999.;
     let (mut stats, mut score_text) = stats.into_inner();
+    let (player_transform, mut player) = player.into_inner();
 
     let player_pos = Vec2::new(0., 25.);
     let t = flow.elapsed;
@@ -152,8 +153,9 @@ fn orchestrate(
 
         if let Some(entity) = flow.rho_ent {
             msg.write(GameMsg::Select(entity));
+            player.selected = Some(entity);
             point_launcher(
-                &player,
+                player_transform,
                 &mut launcher,
                 &Transform::from_translation(flow.rho_pos.extend(0.)),
             );
@@ -178,7 +180,7 @@ fn orchestrate(
     } else if stage == 3 && t >= 0.55 {
         flow.stage = 4;
         if let Some(target) = flow.rho_ent {
-            let now = player.translation.xy();
+            let now = player_transform.translation.xy();
             let dir = (flow.rho_pos - now).normalize_or_zero();
             let dist = (flow.rho_pos - now).length();
             let origin = (now + dir * dist * 0.42).extend(0.);

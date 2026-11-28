@@ -338,7 +338,7 @@ fn spawn_foe(
     palette: &ColorPalette,
 ) {
     let num_keys = SHAPE_NUM_KEYS[shape.id()];
-    let mesh = shape_assets.meshes[shape.id()].clone();
+    let mesh = shape_assets.mesh.clone();
 
     let z_index = match shape {
         Shape::Triangle | Shape::Rhombus => TRACKING_Z_INDEX,

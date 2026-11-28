@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-#import bevy_sprite::mesh2d_vertex_output::VertexOutput
+import bevy_sprite_render::mesh2d::vertex_output::VertexOutput;
 
 @group(2) @binding(0)
 var<uniform> seed: vec4<u32>;
