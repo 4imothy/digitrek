@@ -196,6 +196,7 @@ pub fn setup(
             score: 0,
             running: true,
             correct_keys: 0,
+            wrong_keys: 0,
             defeated: 0,
             prev_high_score: config.high_score,
             cause: None,
@@ -270,7 +271,7 @@ impl Shape {
     }
 }
 
-pub fn update_clock(mut clock: ResMut<Clock>, time: Res<Time<Virtual>>) {
+pub fn update_clock(mut clock: ResMut<Clock>, time: Res<Time<Fixed>>) {
     clock.0 += time.delta_secs();
 }
 
@@ -353,6 +354,9 @@ impl Stats {
     }
     pub fn count_key(&mut self) {
         self.correct_keys += 1;
+    }
+    pub fn miss_key(&mut self) {
+        self.wrong_keys += 1;
     }
     pub fn update_high_score(&self, config: &mut ResMut<Config>) {
         if self.score > config.high_score {
@@ -453,6 +457,7 @@ pub fn keypress(
                         player.selected = None;
                     }
                 } else {
+                    stats.miss_key();
                     audio.write(AudioMsg::UnmatchedKeypress);
                 }
             }
@@ -498,6 +503,7 @@ pub fn keypress(
                         projectile_spawn_location(player_transform, &launcher_transform),
                     ));
                 } else {
+                    stats.miss_key();
                     audio.write(AudioMsg::UnmatchedKeypress);
                 }
                 if player.selected.is_none() {

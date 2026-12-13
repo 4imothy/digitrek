@@ -26,7 +26,11 @@ use bevy::{
     text::{detect_text_needs_rerender, load_font_assets_into_font_collection},
 };
 use rand::distr::weighted::WeightedIndex;
-use std::{collections::HashMap, f32::consts::PI, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    f32::consts::PI,
+    sync::{Arc, LazyLock, atomic::AtomicBool},
+};
 
 const APP_QUALIFIER: &str = "com.github";
 const APP_ORG: &str = "4imothy";
@@ -87,6 +91,7 @@ const SHAPES: [Shape; NUM_SHAPES] = [
     Shape::Hexagon,
 ];
 
+const CHARS_PER_WORD: f32 = 5.;
 const FIRST_FOE_SPAWN_DELAY: f32 = 0.;
 const SPAWN_DELTA: f32 = 0.3;
 const SPAWN_DELAY_DECAY: f32 = 0.09;
@@ -594,6 +599,11 @@ fn menu_plugin(app: &mut App) {
                 menu::on_selection,
                 menu::grid_navigate,
                 menu::grid_action,
+                menu::flash_copied.before(menu::flash_buttons),
+                menu::flash_buttons
+                    .after(menu::mouse)
+                    .after(menu::on_selection)
+                    .after(menu::grid_action),
             )
                 .run_if(in_menu),
         )
@@ -814,6 +824,9 @@ struct GameSettingsScreen;
 
 #[derive(Component)]
 struct EndScreen;
+
+#[derive(Component)]
+struct CopyText(String, Arc<AtomicBool>);
 
 #[derive(Component)]
 struct CreditsScreen;
@@ -1115,6 +1128,7 @@ struct Stats {
     score: usize,
     running: bool,
     correct_keys: usize,
+    wrong_keys: usize,
     defeated: usize,
     prev_high_score: usize,
     cause: Option<&'static str>,

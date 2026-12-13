@@ -11,6 +11,7 @@ use bevy::{
     ui::{Pressed, RelativeCursorPosition, UiGlobalTransform},
     ui_widgets::{Button, TextInput},
 };
+use std::sync::atomic::Ordering;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum RebindKind {
@@ -58,7 +59,7 @@ impl RebindKind {
             RebindKind::Down => "down",
             RebindKind::Left => "left",
             RebindKind::Right => "right",
-            RebindKind::Select => "select",
+            RebindKind::Select => "confirm",
             RebindKind::Back => "back",
             RebindKind::Deselect => "deselect",
             RebindKind::ThrustLeft => "left thruster",
@@ -114,6 +115,10 @@ const COLOR_CELL_PAD_X: f32 = 6.;
 const COLOR_CELL_PAD_Y: f32 = 4.;
 const ERROR_COLOR: Color = Color::srgb_u8(255, 85, 85);
 const ERROR_SECS: f32 = 2.;
+const FLASH_SECS: f32 = 0.12;
+
+#[derive(Component)]
+pub struct Flash(f32);
 
 #[derive(Component, PartialEq, Clone, Copy)]
 pub enum Label {
@@ -150,6 +155,7 @@ pub enum Label {
     Resume,
     GameSettings,
     PlayAgain,
+    CopyScore,
     Back,
 }
 
@@ -293,7 +299,8 @@ pub fn on_selection(
 }
 
 pub fn mouse(
-    pressed: Query<&Label, (Added<Pressed>, With<Button>)>,
+    mut commands: Commands,
+    pressed: Query<(Entity, &Label), (Added<Pressed>, With<Button>)>,
     mut hovers: Query<
         (&Hovered, &mut BorderColor),
         (Changed<Hovered>, With<Button>, Without<Selected>),
@@ -308,10 +315,12 @@ pub fn mouse(
     mut config: ResMut<Config>,
     mut palette: ResMut<ColorPalette>,
     mut rebinding: ResMut<Rebinding>,
+    mut clipboard: ResMut<Clipboard>,
+    copy_text: Query<&CopyText>,
 ) {
-    for menu_button_action in &pressed {
-        do_action(
-            *menu_button_action,
+    for (entity, &menu_button_action) in &pressed {
+        if do_action(
+            menu_button_action,
             &mut pause_msg,
             &screen,
             &game_screen,
@@ -322,7 +331,11 @@ pub fn mouse(
             &mut config,
             &mut palette,
             &mut rebinding,
-        );
+            &mut clipboard,
+            &copy_text,
+        ) {
+            commands.entity(entity).try_insert(Flash(FLASH_SECS));
+        }
     }
     for (hovered, mut border_color) in hovers.iter_mut() {
         *border_color = BorderColor::all(if hovered.get() {
@@ -345,7 +358,9 @@ fn do_action(
     config: &mut ResMut<Config>,
     palette: &mut ResMut<ColorPalette>,
     rebinding: &mut ResMut<Rebinding>,
-) {
+    clipboard: &mut ResMut<Clipboard>,
+    copy_text: &Query<&CopyText>,
+) -> bool {
     match action {
         Label::MoveUp => rebinding.arm(RebindKind::Up),
         Label::MoveDown => rebinding.arm(RebindKind::Down),
@@ -432,6 +447,11 @@ fn do_action(
                     Color::NONE
                 });
         }
+        Label::CopyScore => {
+            if let Ok(CopyText(summary, copied)) = copy_text.single() {
+                write_clipboard(summary, clipboard, copied.clone());
+            }
+        }
         Label::RestoreFont => {
             font_store::restore_default();
         }
@@ -440,6 +460,67 @@ fn do_action(
             **palette = ColorPalette::default();
         }
         _ => {}
+    }
+    !matches!(action, Label::Volume | Label::CopyScore)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_clipboard(text: &str, clipboard: &mut Clipboard, copied: Arc<AtomicBool>) {
+    if clipboard.set_text(text).is_ok() {
+        copied.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_clipboard(text: &str, _: &mut Clipboard, copied: Arc<AtomicBool>) {
+    if let Some(window) = web_sys::window() {
+        let write =
+            wasm_bindgen_futures::JsFuture::from(window.navigator().clipboard().write_text(text));
+        wasm_bindgen_futures::spawn_local(async move {
+            if write.await.is_ok() {
+                copied.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+}
+
+pub fn flash_copied(
+    mut commands: Commands,
+    copy_text: Query<&CopyText>,
+    buttons: Query<(Entity, &Label)>,
+) {
+    if copy_text
+        .iter()
+        .any(|CopyText(_, copied)| copied.swap(false, Ordering::Relaxed))
+        && let Some((entity, _)) = buttons.iter().find(|(_, l)| **l == Label::CopyScore)
+    {
+        commands.entity(entity).try_insert(Flash(FLASH_SECS));
+    }
+}
+
+pub fn flash_buttons(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    palette: Res<ColorPalette>,
+    mut flashing: Query<(
+        Entity,
+        &mut Flash,
+        &mut BorderColor,
+        &Hovered,
+        Has<Selected>,
+    )>,
+) {
+    for (entity, mut flash, mut border, hovered, selected) in &mut flashing {
+        flash.0 -= time.delta_secs();
+        let done = flash.0 <= 0.;
+        if done {
+            commands.entity(entity).try_remove::<Flash>();
+        }
+        *border = BorderColor::all(if done && (selected || hovered.get()) {
+            palette.selected_outline()
+        } else {
+            palette.unselected_outline()
+        });
     }
 }
 
@@ -481,9 +562,15 @@ pub fn end_setup(
     let font = text_font(&app_font.0);
     let secs = clock.0.max(0.);
     let wpm = if secs > 0. {
-        stats.correct_keys as f32 * (60. / 5.) / secs
+        stats.correct_keys as f32 * (60. / CHARS_PER_WORD) / secs
     } else {
         0.
+    };
+    let typed = stats.correct_keys + stats.wrong_keys;
+    let accuracy = if typed > 0 {
+        stats.correct_keys as f32 * 100. / typed as f32
+    } else {
+        100.
     };
     let best = if stats.score > stats.prev_high_score {
         format!("new best: +{}", stats.score - stats.prev_high_score)
@@ -494,21 +581,33 @@ pub fn end_setup(
         .cause
         .map(|c| format!("\ntaken out by: {c}"))
         .unwrap_or_default();
-    let summary = format!(
-        "game over\nscore: {}   {}\ntime: {}:{:02}   wpm: {:.0}   foes: {}{}",
+    let time = format!("{}:{:02}", (secs as usize) / 60, (secs as usize) % 60);
+    let copy = format!(
+        "digitrek: {}\n{time} | {wpm:.0} wpm | {accuracy:.0}% accuracy | {} foes\n{}",
         stats.score,
-        best,
-        (secs as usize) / 60,
-        (secs as usize) % 60,
-        wpm,
         stats.defeated,
-        taken,
+        env!("CARGO_PKG_HOMEPAGE")
     );
+    #[cfg(target_arch = "wasm32")]
+    let can_copy = web_sys::window().is_some_and(|w| {
+        js_sys::Reflect::has(&w.navigator(), &"clipboard".into()).unwrap_or(false)
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let can_copy = true;
     commands
-        .spawn(ingame_screen(EndScreen, &palette))
+        .spawn((
+            ingame_screen(EndScreen, &palette),
+            CopyText(copy, default()),
+        ))
         .with_children(|cmd| {
             cmd.spawn((
-                Text::new(summary),
+                Text::new(format!(
+                    "game over\n\
+                     score: {}   {best}\n\
+                     time: {time}   wpm: {wpm:.0}\n\
+                     accuracy: {accuracy:.0}%   foes: {}{taken}",
+                    stats.score, stats.defeated
+                )),
                 TextLayout::justify(Justify::Center),
                 font.clone(),
             ));
@@ -520,6 +619,16 @@ pub fn end_setup(
                 font.clone(),
                 &palette,
             );
+            if can_copy {
+                spawn_button(
+                    cmd,
+                    Label::CopyScore,
+                    "copy score",
+                    false,
+                    font.clone(),
+                    &palette,
+                );
+            }
             spawn_button(cmd, Label::Back, "exit", false, font.clone(), &palette);
         });
 }
@@ -1106,6 +1215,7 @@ pub fn grid_navigate(
 }
 
 pub fn grid_action(
+    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     mut config: ResMut<Config>,
     mut palette: ResMut<ColorPalette>,
@@ -1125,6 +1235,8 @@ pub fn grid_action(
         Option<&mut EditableText>,
         Has<Selected>,
     )>,
+    mut clipboard: ResMut<Clipboard>,
+    copy_text: Query<&CopyText>,
 ) {
     if rebinding.kind.is_some() {
         return;
@@ -1149,7 +1261,7 @@ pub fn grid_action(
     }
 
     let action = if back && **game_screen != GameScreen::Pause {
-        Some(Label::Back)
+        Some((Label::Back, None))
     } else if config.select_pressed(&keys) {
         let sel = cells.iter().find_map(|(e, _, _, _, s)| s.then_some(e));
         let mut label_action = None;
@@ -1162,7 +1274,7 @@ pub fn grid_action(
                 }
                 input_focus.set(sel, FocusCause::Navigated);
             } else {
-                label_action = label.copied();
+                label_action = label.map(|&l| (l, Some(sel)));
             }
         }
         label_action
@@ -1170,8 +1282,8 @@ pub fn grid_action(
         None
     };
 
-    if let Some(label) = action {
-        do_action(
+    if let Some((label, button)) = action
+        && do_action(
             label,
             &mut pause_msg,
             &screen,
@@ -1183,7 +1295,12 @@ pub fn grid_action(
             &mut config,
             &mut palette,
             &mut rebinding,
-        );
+            &mut clipboard,
+            &copy_text,
+        )
+        && let Some(button) = button
+    {
+        commands.entity(button).try_insert(Flash(FLASH_SECS));
     }
 }
 

@@ -12,7 +12,7 @@ const PRECACHE_ASSETS = [
 self.addEventListener('install', event => {
     event.waitUntil(
         caches.open(CACHE_NAME).then(cache => {
-            return cache.addAll(PRECACHE_ASSETS);
+            return cache.addAll(PRECACHE_ASSETS.map(url => new Request(url, { cache: 'reload' })));
         })
     );
     self.skipWaiting();

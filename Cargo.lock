@@ -2494,6 +2494,7 @@ dependencies = [
  "rand",
  "ttf-parser",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

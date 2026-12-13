@@ -13,7 +13,7 @@ pub const CSOUND_TEXT: &str = "csound to create sounds";
 pub const CSOUND_LINK: &str = "https://csound.com";
 
 pub const SOURCE_TEXT: &str = "source code";
-pub const SOURCE_LINK: &str = "https://github.com/4imothy/digitrek";
+pub const SOURCE_LINK: &str = env!("CARGO_PKG_REPOSITORY");
 
 pub const SPACE_GROTESK_TEXT: &str = "space grotesk font";
 pub const SPACE_GROTESK_LINK: &str = "https://github.com/floriankarsten/space-grotesk";
